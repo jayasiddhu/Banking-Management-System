@@ -1,2 +1,39 @@
-# Banking-Management-System
-Developed a banking management system for customer accounts, deposits, withdrawals, fund transfers, and transaction history management.
+# Banking Management System
+
+A small, dependency-free banking application built with Python and SQLite. It
+provides a text-based menu and stores data in `banking.db` beside `app.py`.
+
+## Requirements
+
+- Python 3.10 or later
+
+## Run
+
+From this directory:
+
+```powershell
+python app.py
+```
+
+Register a customer to create their first account, then use the menu to create
+more accounts, deposit or withdraw funds, add beneficiaries, transfer money,
+view a five-entry mini statement or full transaction history, and check balances.
+The first run creates the database and its tables automatically.
+
+## Data and safety
+
+The SQLite schema is in `schema.sql` and includes `customers`, `accounts`,
+`transactions`, `beneficiaries`, and `users`. Amounts are stored as integer
+paise to avoid floating-point rounding; enter amounts with at most two decimal
+places. Passwords are stored as salted PBKDF2 hashes. Withdrawals and transfers
+are committed atomically, and transfers require a saved beneficiary.
+
+This is an educational example, not production banking software. It does not
+include regulatory controls, encryption at rest, audit infrastructure, or
+deployment hardening.
+
+## Run tests
+
+```powershell
+python -m unittest discover -s tests -v
+```
