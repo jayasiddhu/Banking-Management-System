@@ -1,3 +1,5 @@
 __pycache__/
 *.py[cod]
 banking.db
+app.log
+app.log.*

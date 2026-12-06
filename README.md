@@ -20,6 +20,21 @@ more accounts, deposit or withdraw funds, add beneficiaries, transfer money,
 view a five-entry mini statement or full transaction history, and check balances.
 The first run creates the database and its tables automatically.
 
+## Application logs
+
+The app writes a readable flow trace to `app.log` and also shows log messages
+in the terminal. By default, `INFO` messages show startup, authentication,
+banking operations, and success or failure; set `BANKING_LOG_LEVEL=DEBUG` to
+see additional steps such as database and transaction processing.
+
+```powershell
+$env:BANKING_LOG_LEVEL = "DEBUG"
+python app.py
+```
+
+Logs intentionally omit passwords, usernames, customer details, account
+numbers, and transaction amounts.
+
 ## Data and safety
 
 The SQLite schema is in `schema.sql` and includes `customers`, `accounts`,

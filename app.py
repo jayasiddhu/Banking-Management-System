@@ -1,6 +1,8 @@
 import getpass
 import hashlib
 import hmac
+import logging
+import os
 import secrets
 import sqlite3
 from datetime import datetime, timezone
@@ -10,7 +12,33 @@ from pathlib import Path
 
 DATABASE_PATH = Path(__file__).with_name("banking.db")
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
+LOG_PATH = Path(__file__).with_name("app.log")
 PASSWORD_ITERATIONS = 310_000
+LOGGER = logging.getLogger("banking")
+LOGGER.addHandler(logging.NullHandler())
+LOGGER.propagate = False
+
+
+def configure_logging(log_path=LOG_PATH):
+    level_name = os.getenv("BANKING_LOG_LEVEL", "INFO").upper()
+    level = logging.getLevelName(level_name)
+    if not isinstance(level, int):
+        raise ValueError("BANKING_LOG_LEVEL must be DEBUG, INFO, WARNING, ERROR, or CRITICAL.")
+
+    formatter = logging.Formatter(
+        "%(asctime)s %(levelname)s %(name)s - %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+    for handler in LOGGER.handlers[:]:
+        LOGGER.removeHandler(handler)
+        handler.close()
+
+    LOGGER.setLevel(level)
+    LOGGER.propagate = False
+    for handler in (logging.FileHandler(log_path, encoding="utf-8"), logging.StreamHandler()):
+        handler.setFormatter(formatter)
+        LOGGER.addHandler(handler)
+    return LOGGER
 
 
 class BankingError(Exception):
@@ -55,13 +83,16 @@ def verify_password(password, encoded):
 
 class Bank:
     def __init__(self, database_path=DATABASE_PATH):
+        LOGGER.debug("Opening SQLite database and initializing schema")
         self.connection = sqlite3.connect(database_path)
         self.connection.row_factory = sqlite3.Row
         self.connection.execute("PRAGMA foreign_keys = ON")
         self.connection.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+        LOGGER.info("Database connection ready")
 
     def close(self):
         self.connection.close()
+        LOGGER.info("Database connection closed")
 
     @staticmethod
     def _timestamp():
@@ -77,6 +108,7 @@ class Bank:
                 return account_number
 
     def register(self, name, phone, username, password):
+        LOGGER.info("Starting customer registration")
         name, phone = name.strip(), phone.strip()
         username = username.strip().lower()
         if not name or not phone or not username:
@@ -85,6 +117,7 @@ class Bank:
             raise ValueError("Password must contain at least 8 characters.")
 
         with self.connection:
+            LOGGER.debug("Creating customer and login records")
             customer_id = self.connection.execute(
                 "INSERT INTO customers (name, phone) VALUES (?, ?)",
                 (name, phone),
@@ -98,27 +131,34 @@ class Bank:
                 "INSERT INTO accounts (account_number, customer_id, balance_paise) VALUES (?, ?, 0)",
                 (account_number, customer_id),
             )
+        LOGGER.info("Customer registration completed with an initial account")
         return customer_id, account_number
 
     def authenticate(self, username, password):
+        LOGGER.debug("Looking up login credentials")
         user = self.connection.execute(
             "SELECT customer_id, password_hash FROM users WHERE username = ?",
             (username.strip().lower(),),
         ).fetchone()
         if user is None or not verify_password(password, user["password_hash"]):
+            LOGGER.warning("Authentication failed")
             raise BankingError("Invalid username or password.")
+        LOGGER.info("Authentication succeeded")
         return user["customer_id"]
 
     def create_account(self, customer_id):
+        LOGGER.info("Creating an additional account")
         account_number = self._new_account_number()
         with self.connection:
             self.connection.execute(
                 "INSERT INTO accounts (account_number, customer_id, balance_paise) VALUES (?, ?, 0)",
                 (account_number, customer_id),
             )
+        LOGGER.info("Additional account created")
         return account_number
 
     def accounts(self, customer_id):
+        LOGGER.debug("Loading customer accounts")
         return self.connection.execute(
             "SELECT account_number, balance_paise FROM accounts WHERE customer_id = ? ORDER BY account_number",
             (customer_id,),
@@ -135,11 +175,16 @@ class Bank:
         return account
 
     def balance(self, customer_id, account_number):
-        return self._owned_account(customer_id, account_number)["balance_paise"]
+        LOGGER.info("Checking account balance")
+        balance = self._owned_account(customer_id, account_number)["balance_paise"]
+        LOGGER.debug("Balance lookup completed")
+        return balance
 
     def deposit(self, customer_id, account_number, amount_paise):
+        LOGGER.info("Starting deposit")
         self._owned_account(customer_id, account_number)
         with self.connection:
+            LOGGER.debug("Updating balance and recording deposit")
             self.connection.execute(
                 "UPDATE accounts SET balance_paise = balance_paise + ? WHERE account_number = ?",
                 (amount_paise, account_number.strip()),
@@ -149,24 +194,31 @@ class Bank:
                 "VALUES ('DEPOSIT', ?, ?, ?)",
                 (account_number.strip(), amount_paise, self._timestamp()),
             )
+        LOGGER.info("Deposit completed")
 
     def withdraw(self, customer_id, account_number, amount_paise):
+        LOGGER.info("Starting withdrawal")
         self._owned_account(customer_id, account_number)
         with self.connection:
+            LOGGER.debug("Checking available funds and updating balance")
             result = self.connection.execute(
                 "UPDATE accounts SET balance_paise = balance_paise - ? "
                 "WHERE account_number = ? AND customer_id = ? AND balance_paise >= ?",
                 (amount_paise, account_number.strip(), customer_id, amount_paise),
             )
             if result.rowcount != 1:
+                LOGGER.warning("Withdrawal declined because funds are insufficient")
                 raise BankingError("Insufficient funds.")
+            LOGGER.debug("Recording withdrawal")
             self.connection.execute(
                 "INSERT INTO transactions (transaction_type, from_account, amount_paise, created_at) "
                 "VALUES ('WITHDRAWAL', ?, ?, ?)",
                 (account_number.strip(), amount_paise, self._timestamp()),
             )
+        LOGGER.info("Withdrawal completed")
 
     def add_beneficiary(self, customer_id, name, account_number):
+        LOGGER.info("Starting beneficiary registration")
         name = name.strip()
         account_number = account_number.strip()
         if not name:
@@ -183,8 +235,10 @@ class Bank:
                 "INSERT INTO beneficiaries (customer_id, name, account_number) VALUES (?, ?, ?)",
                 (customer_id, name, account_number),
             )
+        LOGGER.info("Beneficiary registration completed")
 
     def transfer(self, customer_id, from_account, to_account, amount_paise):
+        LOGGER.info("Starting fund transfer")
         from_account, to_account = from_account.strip(), to_account.strip()
         self._owned_account(customer_id, from_account)
         beneficiary = self.connection.execute(
@@ -197,12 +251,14 @@ class Bank:
             raise BankingError("You cannot transfer money to the same account.")
 
         with self.connection:
+            LOGGER.debug("Checking funds and updating both account balances")
             result = self.connection.execute(
                 "UPDATE accounts SET balance_paise = balance_paise - ? "
                 "WHERE account_number = ? AND customer_id = ? AND balance_paise >= ?",
                 (amount_paise, from_account, customer_id, amount_paise),
             )
             if result.rowcount != 1:
+                LOGGER.warning("Transfer declined because funds are insufficient")
                 raise BankingError("Insufficient funds.")
             self.connection.execute(
                 "UPDATE accounts SET balance_paise = balance_paise + ? WHERE account_number = ?",
@@ -214,8 +270,10 @@ class Bank:
                 "VALUES ('TRANSFER', ?, ?, ?, ?)",
                 (from_account, to_account, amount_paise, self._timestamp()),
             )
+        LOGGER.info("Fund transfer completed")
 
     def transactions(self, customer_id, limit=None):
+        LOGGER.debug("Loading transaction history")
         query = (
             "SELECT transaction_type, from_account, to_account, amount_paise, created_at "
             "FROM transactions "
@@ -227,7 +285,9 @@ class Bank:
         if limit is not None:
             query += " LIMIT ?"
             parameters.append(limit)
-        return self.connection.execute(query, parameters).fetchall()
+        rows = self.connection.execute(query, parameters).fetchall()
+        LOGGER.debug("Loaded %s transaction records", len(rows))
+        return rows
 
 
 def prompt_amount():
@@ -262,6 +322,7 @@ def customer_menu(bank, customer_id):
     while True:
         print("\n" + "\n".join(f"{key}. {label}" for key, label in actions.items()))
         choice = input("Choose an option: ").strip()
+        LOGGER.debug("Customer menu selected option %s", choice)
         try:
             if choice == "0":
                 return
@@ -296,10 +357,13 @@ def customer_menu(bank, customer_id):
             else:
                 print("Choose a listed option.")
         except (BankingError, ValueError, sqlite3.IntegrityError) as error:
+            LOGGER.warning("Customer menu action failed: %s", error)
             print("Error:", error)
 
 
 def main():
+    configure_logging()
+    LOGGER.info("Starting Banking Management System")
     bank = Bank()
     try:
         while True:
@@ -324,9 +388,11 @@ def main():
                 else:
                     print("Choose a listed option.")
             except (BankingError, ValueError, sqlite3.IntegrityError) as error:
+                LOGGER.warning("Main menu action failed: %s", error)
                 print("Error:", error)
     finally:
         bank.close()
+        LOGGER.info("Banking Management System stopped")
 
 
 if __name__ == "__main__":
